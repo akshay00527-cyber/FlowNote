@@ -2,10 +2,10 @@ import streamlit as st
 import sqlite3
 import re
 import uuid
-from datetime import datetime
 import pandas as pd
+from datetime import datetime
 
-# ---------------- PAGE CONFIGURATION ----------------
+# ---------------- CONFIGURATION ----------------
 
 st.set_page_config(
     page_title="FlowNote - AI Meeting Assistant",
@@ -16,7 +16,7 @@ st.set_page_config(
 DB_NAME = "flownote.db"
 CHANNELS = ["whatsapp", "instagram", "linkedin"]
 
-# ---------------- DATABASE CONNECTION ----------------
+# ---------------- DATABASE ----------------
 
 conn = sqlite3.connect(DB_NAME, check_same_thread=False)
 cursor = conn.cursor()
@@ -34,11 +34,10 @@ CREATE TABLE IF NOT EXISTS signups (
 
 cursor.execute("""
 CREATE TABLE IF NOT EXISTS visitor_sessions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL,
     source TEXT NOT NULL,
     visited_at TEXT,
-    UNIQUE(session_id, source)
+    PRIMARY KEY (session_id, source)
 )
 """)
 
@@ -51,7 +50,7 @@ CREATE TABLE IF NOT EXISTS campaign_metrics (
 )
 """)
 
-# Support an existing signups database
+# Add session_id to an older signups table
 columns = [
     row[1] for row in cursor.execute(
         "PRAGMA table_info(signups)"
@@ -74,28 +73,22 @@ conn.commit()
 
 # ---------------- SOURCE TRACKING ----------------
 
-if "traffic_source" not in st.session_state:
+incoming_source = str(
+    st.query_params.get("utm_source", "direct")
+).lower()
 
-    incoming_source = str(
-        st.query_params.get("utm_source", "direct")
-    ).lower()
+if incoming_source not in CHANNELS:
+    incoming_source = "direct"
 
-    if incoming_source not in CHANNELS:
-        incoming_source = "direct"
-
-    st.session_state.traffic_source = incoming_source
-
-source = st.session_state.traffic_source
-
-# ---------------- VISITOR TRACKING ----------------
+source = incoming_source
 
 if "visitor_id" not in st.session_state:
     st.session_state.visitor_id = str(uuid.uuid4())
 
 visitor_id = st.session_state.visitor_id
 
+# Record one visit per browser session and source
 if source in CHANNELS:
-
     cursor.execute("""
         INSERT OR IGNORE INTO visitor_sessions
         (session_id, source, visited_at)
@@ -105,10 +98,9 @@ if source in CHANNELS:
         source,
         datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     ))
-
     conn.commit()
 
-# ---------------- PUBLIC LANDING PAGE ----------------
+# ---------------- PUBLIC WEBSITE ----------------
 
 st.title("📝 FlowNote")
 
@@ -122,8 +114,6 @@ summaries, important discussion points and action items.
 """)
 
 st.markdown("---")
-
-# ---------------- REGISTRATION FORM ----------------
 
 st.header("🚀 Get Early Access")
 
@@ -139,20 +129,16 @@ with st.form("signup_form"):
     if submitted:
 
         if not name.strip() or not email.strip():
-
             st.error("Please enter your name and email.")
 
         elif not re.fullmatch(
             r"[^@\s]+@[^@\s]+\.[^@\s]+",
             email.strip()
         ):
-
             st.error("Please enter a valid email address.")
 
         else:
-
             try:
-
                 cursor.execute("""
                     INSERT INTO signups
                     (name, email, source, created_at, session_id)
@@ -168,12 +154,10 @@ with st.form("signup_form"):
                 conn.commit()
 
                 st.success(
-                    "Registration successful! "
-                    "Thank you for joining FlowNote."
+                    "Registration successful! Thank you for joining FlowNote."
                 )
 
             except sqlite3.IntegrityError:
-
                 st.warning("This email is already registered.")
 
 # ---------------- ADMIN DASHBOARD ----------------
@@ -191,28 +175,17 @@ with st.expander("Admin Login"):
 
         if st.button("Login"):
 
-            admin_password = st.secrets.get(
-                "ADMIN_PASSWORD", ""
-            )
+            admin_password = st.secrets.get("ADMIN_PASSWORD", "")
 
             if admin_password and password == admin_password:
-
                 st.session_state.admin_logged_in = True
                 st.rerun()
-
             else:
-
                 st.error("Incorrect admin password.")
 
     else:
 
-        st.success("Admin Dashboard")
-
         st.header("📊 Growth Sprint Metrics")
-
-        st.write(
-            "Enter your actual campaign results for each channel."
-        )
 
         # ---------------- CAMPAIGN INPUTS ----------------
 
@@ -221,7 +194,7 @@ with st.expander("Admin Login"):
             FROM campaign_metrics
         """)
 
-        saved_metrics = {
+        saved = {
             row[0]: row[1:]
             for row in cursor.fetchall()
         }
@@ -232,14 +205,13 @@ with st.expander("Admin Login"):
 
             for channel in CHANNELS:
 
-                reach, responses, minutes = saved_metrics[channel]
+                reach, responses, minutes = saved[channel]
 
                 st.subheader(channel.capitalize())
 
-                col1, col2, col3 = st.columns(3)
+                c1, c2, c3 = st.columns(3)
 
-                with col1:
-
+                with c1:
                     r = st.number_input(
                         "Reach",
                         min_value=0,
@@ -247,8 +219,7 @@ with st.expander("Admin Login"):
                         key=f"reach_{channel}"
                     )
 
-                with col2:
-
+                with c2:
                     resp = st.number_input(
                         "Responses",
                         min_value=0,
@@ -256,8 +227,7 @@ with st.expander("Admin Login"):
                         key=f"responses_{channel}"
                     )
 
-                with col3:
-
+                with c3:
                     mins = st.number_input(
                         "Outreach minutes",
                         min_value=0,
@@ -275,13 +245,10 @@ with st.expander("Admin Login"):
                     resp > reach
                     for reach, resp, mins in inputs.values()
                 ):
-
                     st.error("Responses cannot exceed reach.")
 
                 else:
-
                     for channel, values in inputs.items():
-
                         cursor.execute("""
                             UPDATE campaign_metrics
                             SET reach=?, responses=?, outreach_minutes=?
@@ -289,35 +256,10 @@ with st.expander("Admin Login"):
                         """, (*values, channel))
 
                     conn.commit()
-
                     st.success("Campaign metrics saved!")
                     st.rerun()
 
-        # ---------------- FETCH VISITOR DATA ----------------
-
-        cursor.execute("""
-            SELECT source, COUNT(*)
-            FROM visitor_sessions
-            GROUP BY source
-        """)
-
-        visitor_counts = dict(cursor.fetchall())
-
-        # Count unique visitors who registered
-        cursor.execute("""
-            SELECT v.source, COUNT(DISTINCT v.session_id)
-            FROM visitor_sessions v
-            INNER JOIN signups s
-                ON s.session_id = v.session_id
-                AND s.source = v.source
-            GROUP BY v.source
-        """)
-
-        converted_counts = dict(cursor.fetchall())
-
-        # ---------------- PER-CHANNEL RESULTS ----------------
-
-        st.subheader("Per-Channel Results")
+        # ---------------- METRIC CALCULATIONS ----------------
 
         report = []
 
@@ -326,36 +268,78 @@ with st.expander("Admin Login"):
             "responses": 0,
             "visitors": 0,
             "signups": 0,
+            "converted": 0,
             "minutes": 0
         }
 
         for channel in CHANNELS:
 
-            reach, responses, minutes = saved_metrics[channel]
+            reach, responses, minutes = saved[channel]
 
-            visitors = visitor_counts.get(channel, 0)
-            signups = converted_counts.get(channel, 0)
+            # New tracked visitors
+            cursor.execute("""
+                SELECT COUNT(*)
+                FROM visitor_sessions
+                WHERE source = ?
+            """, (channel,))
+
+            tracked_visitors = cursor.fetchone()[0]
+
+            # Old registrations without session IDs
+            cursor.execute("""
+                SELECT COUNT(*)
+                FROM signups
+                WHERE LOWER(source) = ?
+                AND (session_id IS NULL OR session_id = '')
+            """, (channel,))
+
+            legacy_signups = cursor.fetchone()[0]
+
+            # New registrations from tracked sessions
+            cursor.execute("""
+                SELECT COUNT(DISTINCT session_id)
+                FROM signups
+                WHERE LOWER(source) = ?
+                AND session_id IS NOT NULL
+                AND session_id != ''
+            """, (channel,))
+
+            converted_sessions = cursor.fetchone()[0]
+
+            # Total individual registrations
+            cursor.execute("""
+                SELECT COUNT(*)
+                FROM signups
+                WHERE LOWER(source) = ?
+            """, (channel,))
+
+            individual_signups = cursor.fetchone()[0]
+
+            # Include older registrations in historical totals.
+            visitors = tracked_visitors + legacy_signups
+            converted_visitors = converted_sessions + legacy_signups
 
             response_rate = (
                 responses / reach * 100 if reach else 0
             )
 
-            # Visitors are used as a landing-page click proxy
             ctr = (
                 visitors / reach * 100 if reach else 0
             )
 
             conversion = (
-                signups / visitors * 100 if visitors else 0
+                converted_visitors / visitors * 100
+                if visitors else 0
             )
 
             dropoff = (
-                (visitors - signups) / visitors * 100
+                (visitors - converted_visitors) / visitors * 100
                 if visitors else 0
             )
 
             effort = (
-                minutes / signups if signups else 0
+                minutes / individual_signups
+                if individual_signups else 0
             )
 
             report.append({
@@ -363,7 +347,7 @@ with st.expander("Admin Login"):
                 "Reach": reach,
                 "Responses": responses,
                 "Visitors": visitors,
-                "Signups": signups,
+                "Signups": individual_signups,
                 "Response Rate (%)": round(response_rate, 2),
                 "CTR (%)": round(ctr, 2),
                 "Signup Conversion (%)": round(conversion, 2),
@@ -374,8 +358,13 @@ with st.expander("Admin Login"):
             totals["reach"] += reach
             totals["responses"] += responses
             totals["visitors"] += visitors
-            totals["signups"] += signups
+            totals["signups"] += individual_signups
+            totals["converted"] += converted_visitors
             totals["minutes"] += minutes
+
+        # ---------------- PER-CHANNEL RESULTS ----------------
+
+        st.subheader("Per-Channel Results")
 
         st.dataframe(
             pd.DataFrame(report),
@@ -391,52 +380,38 @@ with st.expander("Admin Login"):
         responses = totals["responses"]
         visitors = totals["visitors"]
         signups = totals["signups"]
+        converted = totals["converted"]
         minutes = totals["minutes"]
 
-        response_rate = (
-            responses / reach * 100 if reach else 0
-        )
-
-        ctr = (
-            visitors / reach * 100 if reach else 0
-        )
-
-        conversion = (
-            signups / visitors * 100 if visitors else 0
-        )
-
+        response_rate = responses / reach * 100 if reach else 0
+        ctr = visitors / reach * 100 if reach else 0
+        conversion = converted / visitors * 100 if visitors else 0
         dropoff = (
-            (visitors - signups) / visitors * 100
+            (visitors - converted) / visitors * 100
             if visitors else 0
         )
-
-        effort = (
-            minutes / signups if signups else 0
-        )
+        effort = minutes / signups if signups else 0
 
         c1, c2, c3 = st.columns(3)
-
         c1.metric("Reach", reach)
         c2.metric("Responses", responses)
         c3.metric("Visitors", visitors)
 
         c1, c2, c3 = st.columns(3)
-
         c1.metric("Signups", signups)
         c2.metric("Response Rate", f"{response_rate:.2f}%")
         c3.metric("CTR", f"{ctr:.2f}%")
 
         c1, c2, c3 = st.columns(3)
-
         c1.metric("Signup Conversion", f"{conversion:.2f}%")
         c2.metric("Funnel Drop-off", f"{dropoff:.2f}%")
         c3.metric("Effort / Signup", f"{effort:.2f} min")
 
         st.caption(
-            "Conversion counts unique browser sessions that registered. "
-            "Multiple registrations in one browser session count as "
-            "one converted visitor. CTR uses landing-page visits as "
-            "a proxy for clicks, not actual link clicks."
+            "Older registrations are counted as historical converted visitors "
+            "because their original visit records were not stored. New visitors "
+            "are tracked by browser session. Landing-page visits are used as "
+            "a proxy for clicks."
         )
 
         # ---------------- PRIVATE REGISTRATION RECORDS ----------------
@@ -454,7 +429,6 @@ with st.expander("Admin Login"):
         st.metric("Total Individual Registrations", len(records))
 
         if records:
-
             st.dataframe(
                 pd.DataFrame(
                     records,
@@ -463,12 +437,10 @@ with st.expander("Admin Login"):
                 use_container_width=True,
                 hide_index=True
             )
-
         else:
-
             st.info("No registrations yet.")
 
-        # ---------------- DATABASE BACKUP ----------------
+        # ---------------- DATABASE DOWNLOAD ----------------
 
         st.subheader("Download SQLite Database")
 
@@ -485,10 +457,7 @@ with st.expander("Admin Login"):
             mime="application/octet-stream"
         )
 
-        # ---------------- LOGOUT ----------------
-
         if st.button("Logout"):
-
             st.session_state.admin_logged_in = False
             st.rerun()
 
