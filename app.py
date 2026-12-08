@@ -1,140 +1,155 @@
 import streamlit as st
 import sqlite3
-import re
+from datetime import datetime
 
-# Page configuration
+# ---------------- PAGE SETTINGS ----------------
+
 st.set_page_config(
     page_title="FlowNote - AI Meeting Assistant",
     page_icon="📝",
-    layout="wide"
+    layout="centered"
 )
 
-# Database connection
-conn = sqlite3.connect("flownote.db")
+# ---------------- DATABASE ----------------
+
+conn = sqlite3.connect("flownote.db", check_same_thread=False)
 cursor = conn.cursor()
 
 cursor.execute("""
-CREATE TABLE IF NOT EXISTS users (
+CREATE TABLE IF NOT EXISTS signups (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     email TEXT UNIQUE NOT NULL,
-    source TEXT
+    source TEXT DEFAULT 'direct',
+    created_at TEXT
 )
 """)
 
+# Add source column if an older signups table exists
+columns = [
+    row[1] for row in cursor.execute(
+        "PRAGMA table_info(signups)"
+    ).fetchall()
+]
+
+if "source" not in columns:
+    cursor.execute(
+        "ALTER TABLE signups ADD COLUMN source TEXT DEFAULT 'direct'"
+    )
+
+if "created_at" not in columns:
+    cursor.execute(
+        "ALTER TABLE signups ADD COLUMN created_at TEXT"
+    )
+
 conn.commit()
 
-# Get marketing source from UTM link
+# ---------------- TRACK TRAFFIC SOURCE ----------------
+
 params = st.query_params
-source = params.get("utm_source", "direct")
 
-# Website design
-st.markdown("""
-<style>
-.main {
-    background-color: #f8faff;
-}
-.hero {
-    text-align: center;
-    padding: 45px 10px;
-}
-.hero h1 {
-    font-size: 48px;
-    color: #2446a8;
-}
-.hero p {
-    font-size: 20px;
-    color: #555;
-}
-</style>
-""", unsafe_allow_html=True)
+source = params.get("utm_source", "direct").lower()
 
-# Header
-st.markdown("""
-<div class="hero">
-    <h1>FlowNote 📝</h1>
-    <h2>Your AI-Powered Meeting Assistant</h2>
-    <p>Turn long meeting discussions into clear summaries,
-    important decisions and actionable tasks.</p>
-</div>
-""", unsafe_allow_html=True)
+allowed_sources = ["whatsapp", "instagram", "linkedin"]
 
-st.divider()
+if source not in allowed_sources:
+    source = "direct"
 
-# Features
-st.subheader("✨ What FlowNote Offers")
+# ---------------- WEBSITE DESIGN ----------------
 
-col1, col2, col3 = st.columns(3)
+st.title("📝 FlowNote")
 
-with col1:
-    st.markdown("### 📝 Meeting Summaries")
-    st.write("Convert long meeting discussions into short summaries.")
+st.subheader("Your AI-Powered Meeting Assistant")
 
-with col2:
-    st.markdown("### ✅ Action Items")
-    st.write("Identify important tasks and follow-up activities.")
+st.write(
+    "Make meetings more productive. "
+    "Organize meeting information, key points, "
+    "summaries and action items in one place."
+)
 
-with col3:
-    st.markdown("### 💡 Key Decisions")
-    st.write("Keep track of important decisions made during meetings.")
+st.markdown("---")
 
-st.divider()
+st.header("Get Early Access 🚀")
 
-# How it works
-st.subheader("How It Works")
+st.write(
+    "Register now to express your interest in FlowNote "
+    "and get updates about early access."
+)
 
-st.write("""
-1. Enter or upload your meeting transcript.
-2. Let FlowNote generate a summary.
-3. Review important points and action items.
-""")
+# ---------------- REGISTRATION FORM ----------------
 
-st.divider()
+with st.form("registration_form"):
 
-# Signup form
-st.header("🚀 Get Early Access to FlowNote")
+    name = st.text_input("Your Name")
 
-st.write("Register for free early access to our product.")
+    email = st.text_input("Your Email Address")
 
-with st.form("signup_form"):
-
-    name = st.text_input("Full Name")
-
-    email = st.text_input("Email Address")
-
-    submitted = st.form_submit_button("Sign Up for Free")
+    submitted = st.form_submit_button("Register Now")
 
     if submitted:
 
         if not name.strip() or not email.strip():
-            st.error("Please enter your name and email.")
 
-        elif not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email.strip()):
+            st.error("Please enter both your name and email.")
+
+        elif "@" not in email or "." not in email:
+
             st.error("Please enter a valid email address.")
 
         else:
+
             try:
-                cursor.execute(
-                    "INSERT INTO users (name, email, source) VALUES (?, ?, ?)",
-                    (name.strip(), email.strip().lower(), source)
-                )
+
+                cursor.execute("""
+                    INSERT INTO signups
+                    (name, email, source, created_at)
+                    VALUES (?, ?, ?, ?)
+                """, (
+                    name.strip(),
+                    email.strip().lower(),
+                    source,
+                    datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                ))
 
                 conn.commit()
 
-                st.success("Congratulations! Your registration is successful.")
+                st.success("Successfully registered! Thank you for joining FlowNote.")
 
             except sqlite3.IntegrityError:
-                st.warning("This email is already registered.")
 
-# Footer
-st.divider()
+                st.warning("This email address is already registered.")
 
-st.markdown("""
-<center>
-    <h3>FlowNote</h3>
-    <p>Make Every Meeting More Productive.</p>
-    <p>© 2026 FlowNote. All rights reserved.</p>
-</center>
-""", unsafe_allow_html=True)
+# ---------------- REGISTRATION ANALYTICS ----------------
+
+st.markdown("---")
+
+st.header("📊 Registration Analytics")
+
+cursor.execute("""
+    SELECT source, COUNT(*)
+    FROM signups
+    GROUP BY source
+""")
+
+results = dict(cursor.fetchall())
+
+whatsapp = results.get("whatsapp", 0)
+instagram = results.get("instagram", 0)
+linkedin = results.get("linkedin", 0)
+direct = results.get("direct", 0)
+
+total = whatsapp + instagram + linkedin + direct
+
+col1, col2 = st.columns(2)
+
+with col1:
+    st.metric("WhatsApp Registrations", whatsapp)
+    st.metric("LinkedIn Registrations", linkedin)
+
+with col2:
+    st.metric("Instagram Registrations", instagram)
+    st.metric("Direct Registrations", direct)
+
+st.metric("Total Registrations", total)
 
 conn.close()
