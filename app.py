@@ -4,7 +4,9 @@ import pandas as pd
 import uuid
 from datetime import datetime
 
-# ---------------- CONFIGURATION ----------------
+# ==========================================
+# CONFIGURATION
+# ==========================================
 
 st.set_page_config(
     page_title="FlowNote - AI Meeting Assistant",
@@ -13,6 +15,7 @@ st.set_page_config(
 )
 
 DB_NAME = "flownote.db"
+
 CHANNELS = ["whatsapp", "instagram", "linkedin"]
 
 try:
@@ -21,13 +24,16 @@ except Exception:
     ADMIN_PASSWORD = "FlowNote@12345"
 
 
-# ---------------- DATABASE ----------------
+# ==========================================
+# DATABASE CONNECTION
+# ==========================================
 
 def get_connection():
     return sqlite3.connect(DB_NAME, check_same_thread=False)
 
 
 def initialize_database():
+
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -35,7 +41,7 @@ def initialize_database():
         CREATE TABLE IF NOT EXISTS signups (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
-            email TEXT NOT NULL UNIQUE,
+            email TEXT NOT NULL,
             source TEXT,
             created_at TEXT,
             session_id TEXT
@@ -50,22 +56,14 @@ def initialize_database():
         )
     """)
 
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS campaign_metrics (
-            source TEXT PRIMARY KEY,
-            reach INTEGER DEFAULT 0,
-            responses INTEGER DEFAULT 0,
-            clicks INTEGER DEFAULT 0,
-            outreach_minutes INTEGER DEFAULT 0
-        )
-    """)
+    # Support an older signups table without session_id.
+    cursor.execute("PRAGMA table_info(signups)")
+    columns = [row[1] for row in cursor.fetchall()]
 
-    for channel in CHANNELS:
-        cursor.execute("""
-            INSERT OR IGNORE INTO campaign_metrics
-            (source, reach, responses, clicks, outreach_minutes)
-            VALUES (?, 0, 0, 0, 0)
-        """, (channel,))
+    if "session_id" not in columns:
+        cursor.execute(
+            "ALTER TABLE signups ADD COLUMN session_id TEXT"
+        )
 
     conn.commit()
     conn.close()
@@ -74,12 +72,16 @@ def initialize_database():
 initialize_database()
 
 
-# ---------------- VISITOR TRACKING ----------------
+# ==========================================
+# VISITOR TRACKING
+# ==========================================
 
 if "session_id" not in st.session_state:
     st.session_state.session_id = str(uuid.uuid4())
 
-source = str(st.query_params.get("utm_source", "direct")).lower()
+source = str(
+    st.query_params.get("utm_source", "direct")
+).lower().strip()
 
 if source not in CHANNELS:
     source = "direct"
@@ -101,44 +103,67 @@ conn.commit()
 conn.close()
 
 
-# ---------------- LANDING PAGE ----------------
+# ==========================================
+# LANDING PAGE
+# ==========================================
 
 st.title("📝 FlowNote")
+
 st.subheader("AI-Powered Meeting Assistant")
 
 st.write("""
 Turn your meetings into clear summaries, key points,
 and actionable tasks.
 
-Stop worrying about taking notes.
-Focus on your conversations while FlowNote helps organize your meetings.
+Focus on your conversations while FlowNote helps
+organize your meeting notes and action items.
 """)
 
 st.success("Join our early access program for free!")
 
 
-# ---------------- REGISTRATION FORM ----------------
+# ==========================================
+# REGISTRATION FORM
+# ==========================================
 
 st.header("🚀 Register for Early Access")
 
 with st.form("registration_form"):
+
     name = st.text_input("Your Name")
+
     email = st.text_input("Your Email")
 
     submitted = st.form_submit_button("Register Now")
 
     if submitted:
+
         if not name.strip() or not email.strip():
+
             st.error("Please enter your name and email.")
 
         elif "@" not in email or "." not in email:
+
             st.error("Please enter a valid email address.")
 
         else:
+
             conn = get_connection()
             cursor = conn.cursor()
 
-            try:
+            cursor.execute("""
+                SELECT id FROM signups
+                WHERE LOWER(email) = LOWER(?)
+            """, (email.strip(),))
+
+            existing = cursor.fetchone()
+
+            if existing:
+
+                st.warning("This email is already registered.")
+
+            else:
+
                 cursor.execute("""
                     INSERT INTO signups
                     (name, email, source, created_at, session_id)
@@ -152,145 +177,65 @@ with st.form("registration_form"):
                 ))
 
                 conn.commit()
-                st.success("Registration successful! Welcome to FlowNote.")
 
-            except sqlite3.IntegrityError:
-                st.warning("This email is already registered.")
+                st.success(
+                    "Registration successful! Welcome to FlowNote."
+                )
 
-            finally:
-                conn.close()
+            conn.close()
 
 
-# ---------------- ADMIN DASHBOARD ----------------
+# ==========================================
+# ADMIN DASHBOARD
+# ==========================================
 
 st.divider()
+
 st.header("🔐 Admin Dashboard")
 
 if "admin_logged_in" not in st.session_state:
     st.session_state.admin_logged_in = False
 
+
+# ==========================================
+# ADMIN LOGIN
+# ==========================================
+
 if not st.session_state.admin_logged_in:
 
-    password = st.text_input("Admin Password", type="password")
+    password = st.text_input(
+        "Admin Password",
+        type="password"
+    )
 
     if st.button("Admin Login"):
+
         if password == ADMIN_PASSWORD:
+
             st.session_state.admin_logged_in = True
             st.rerun()
+
         else:
+
             st.error("Incorrect password.")
+
+
+# ==========================================
+# ADMIN DASHBOARD CONTENT
+# ==========================================
 
 else:
 
-    st.success("Admin login successful.")
+    st.success("Admin login successful!")
 
     if st.button("Logout"):
+
         st.session_state.admin_logged_in = False
         st.rerun()
 
-    # ---------------- CAMPAIGN INPUTS ----------------
-
-    st.subheader("📊 Campaign Metrics")
-
-    st.write("Enter your actual campaign numbers for each channel.")
-
-    conn = get_connection()
-
-    metrics_df = pd.read_sql_query(
-        "SELECT * FROM campaign_metrics",
-        conn
-    )
-
-    conn.close()
-
-    with st.form("campaign_metrics_form"):
-
-        updated_metrics = {}
-
-        for channel in CHANNELS:
-
-            row = metrics_df[metrics_df["source"] == channel]
-
-            if not row.empty:
-                values = row.iloc[0]
-                default_reach = int(values["reach"])
-                default_responses = int(values["responses"])
-                default_clicks = int(values["clicks"])
-                default_minutes = int(values["outreach_minutes"])
-            else:
-                default_reach = 0
-                default_responses = 0
-                default_clicks = 0
-                default_minutes = 0
-
-            st.markdown(f"### {channel.title()}")
-
-            col1, col2, col3, col4 = st.columns(4)
-
-            with col1:
-                reach = st.number_input(
-                    "Reach",
-                    min_value=0,
-                    value=default_reach,
-                    key=f"{channel}_reach"
-                )
-
-            with col2:
-                responses = st.number_input(
-                    "Responses",
-                    min_value=0,
-                    value=default_responses,
-                    key=f"{channel}_responses"
-                )
-
-            with col3:
-                clicks = st.number_input(
-                    "Clicks",
-                    min_value=0,
-                    value=default_clicks,
-                    key=f"{channel}_clicks"
-                )
-
-            with col4:
-                minutes = st.number_input(
-                    "Outreach Minutes",
-                    min_value=0,
-                    value=default_minutes,
-                    key=f"{channel}_minutes"
-                )
-
-            updated_metrics[channel] = (
-                int(reach),
-                int(responses),
-                int(clicks),
-                int(minutes)
-            )
-
-        save = st.form_submit_button("Save Campaign Metrics")
-
-        if save:
-
-            conn = get_connection()
-            cursor = conn.cursor()
-
-            for channel, values in updated_metrics.items():
-
-                cursor.execute("""
-                    UPDATE campaign_metrics
-                    SET reach = ?,
-                        responses = ?,
-                        clicks = ?,
-                        outreach_minutes = ?
-                    WHERE source = ?
-                """, (*values, channel))
-
-            conn.commit()
-            conn.close()
-
-            st.success("Campaign metrics saved successfully!")
-            st.rerun()
-
-    # ---------------- FETCH DATABASE RECORDS ----------------
+    # ======================================
+    # FETCH DATABASE RECORDS
+    # ======================================
 
     conn = get_connection()
 
@@ -304,177 +249,223 @@ else:
         conn
     )
 
-    metrics_df = pd.read_sql_query(
-        "SELECT * FROM campaign_metrics",
-        conn
-    )
-
     conn.close()
 
-    # ---------------- CALCULATE METRICS ----------------
+    # ======================================
+    # PER CHANNEL CALCULATIONS
+    # ======================================
+
+    st.subheader("📊 Automatic Campaign Performance")
 
     results = []
 
     for channel in CHANNELS:
 
-        metric = metrics_df[metrics_df["source"] == channel].iloc[0]
+        channel_visitors = visitors_df[
+            visitors_df["source"] == channel
+        ]
 
-        reach = int(metric["reach"])
-        responses = int(metric["responses"])
-        clicks = int(metric["clicks"])
-        minutes = int(metric["outreach_minutes"])
+        channel_signups = signups_df[
+            signups_df["source"] == channel
+        ]
 
-        visitors = len(
-            visitors_df[visitors_df["source"] == channel]
+        visitors = len(channel_visitors)
+
+        signups = len(channel_signups)
+
+        conversion = (
+            signups / visitors * 100
+            if visitors > 0 else 0
         )
 
-        signups = len(
-            signups_df[signups_df["source"] == channel]
-        )
-
-        response_rate = (
-            responses / reach * 100 if reach else 0
-        )
-
-        ctr = (
-            clicks / reach * 100 if reach else 0
-        )
-
-        signup_conversion = (
-            signups / visitors * 100 if visitors else 0
-        )
-
-        funnel_dropoff = (
+        dropoff = (
             (visitors - signups) / visitors * 100
-            if visitors else 0
-        )
-
-        effort_per_signup = (
-            minutes / signups if signups else 0
+            if visitors > 0 else 0
         )
 
         results.append({
+
             "Channel": channel.title(),
-            "Reach": reach,
-            "Responses": responses,
-            "Response Rate (%)": round(response_rate, 2),
-            "Clicks": clicks,
-            "CTR (%)": round(ctr, 2),
-            "Visitors": visitors,
+
+            "Website Visitors": visitors,
+
             "Signups": signups,
-            "Signup Conversion (%)": round(signup_conversion, 2),
-            "Funnel Drop-off (%)": round(funnel_dropoff, 2),
-            "Outreach Minutes": minutes,
-            "Effort per Signup (min)": round(effort_per_signup, 2)
+
+            "Signup Conversion (%)": round(
+                conversion, 2
+            ),
+
+            "Funnel Drop-off (%)": round(
+                dropoff, 2
+            ),
+
+            "Reach": "Not tracked",
+
+            "Responses": "Not tracked",
+
+            "Response Rate": "Not tracked",
+
+            "Clicks / CTR": "Not tracked",
+
+            "Effort per Signup": "Not tracked"
         })
 
     results_df = pd.DataFrame(results)
 
-    # ---------------- PER CHANNEL RESULTS ----------------
+    st.dataframe(
+        results_df,
+        use_container_width=True,
+        hide_index=True
+    )
 
-    st.subheader("📈 Per-Channel Results")
-    st.dataframe(results_df, use_container_width=True)
+    st.caption(
+        "Website visitors and signups are tracked automatically. "
+        "Social media reach, replies, clicks and outreach time "
+        "require platform data and are not automatically available."
+    )
 
-    # ---------------- OVERALL RESULTS ----------------
+    # ======================================
+    # OVERALL CAMPAIGN RESULTS
+    # ======================================
 
     st.subheader("🌍 Overall Campaign Results")
 
-    total_reach = results_df["Reach"].sum()
-    total_responses = results_df["Responses"].sum()
-    total_clicks = results_df["Clicks"].sum()
-    total_visitors = results_df["Visitors"].sum()
-    total_signups = results_df["Signups"].sum()
-    total_minutes = results_df["Outreach Minutes"].sum()
+    total_visitors = len(visitors_df)
 
-    overall_response = (
-        total_responses / total_reach * 100
-        if total_reach else 0
-    )
-
-    overall_ctr = (
-        total_clicks / total_reach * 100
-        if total_reach else 0
-    )
+    total_signups = len(signups_df)
 
     overall_conversion = (
         total_signups / total_visitors * 100
-        if total_visitors else 0
+        if total_visitors > 0 else 0
     )
 
     overall_dropoff = (
         (total_visitors - total_signups) / total_visitors * 100
-        if total_visitors else 0
+        if total_visitors > 0 else 0
     )
 
-    overall_effort = (
-        total_minutes / total_signups
-        if total_signups else 0
-    )
+    # First row
 
     col1, col2, col3 = st.columns(3)
 
-    col1.metric("Reach", int(total_reach), "Target: 150")
-    col2.metric("Responses", int(total_responses))
-    col3.metric(
-        "Response Rate",
-        f"{overall_response:.2f}%",
-        "Target: 10%"
+    col1.metric(
+        "Website Visitors",
+        total_visitors,
+        "Planning target: 25"
     )
 
-    col4, col5, col6 = st.columns(3)
+    col2.metric(
+        "Total Signups",
+        total_signups,
+        "Target: 5–8"
+    )
 
-    col4.metric("Clicks", int(total_clicks), "Target: 30")
-    col5.metric("CTR", f"{overall_ctr:.2f}%", "Target: 20%")
-    col6.metric("Visitors", int(total_visitors), "Planning target: 25")
-
-    col7, col8, col9 = st.columns(3)
-
-    col7.metric("Signups", int(total_signups), "Target: 5–8")
-    col8.metric(
+    col3.metric(
         "Signup Conversion",
         f"{overall_conversion:.2f}%",
         "Target: 20–32%"
     )
-    col9.metric(
+
+    # Second row
+
+    col4, col5 = st.columns(2)
+
+    col4.metric(
         "Funnel Drop-off",
         f"{overall_dropoff:.2f}%",
         "Target: 68–80%"
     )
 
-    st.metric(
-        "Effort per Signup",
-        f"{overall_effort:.2f} minutes",
-        "Track actual"
+    col5.metric(
+        "Reach / Responses / CTR",
+        "Not tracked automatically"
     )
 
-    # ---------------- SIGNUP RECORDS ----------------
+    # ======================================
+    # TARGET COMPARISON
+    # ======================================
+
+    st.subheader("🎯 Campaign Targets")
+
+    targets_df = pd.DataFrame({
+
+        "Metric": [
+            "Reach",
+            "Response Rate",
+            "CTR",
+            "Signup Conversion",
+            "Funnel Drop-off",
+            "Signups"
+        ],
+
+        "Target": [
+            "150",
+            "10%",
+            "20%",
+            "20–32%",
+            "68–80%",
+            "5–8"
+        ],
+
+        "Tracking Status": [
+            "External campaign data required",
+            "External campaign data required",
+            "External campaign data required",
+            "Automatically tracked",
+            "Automatically tracked",
+            "Automatically tracked"
+        ]
+
+    })
+
+    st.dataframe(
+        targets_df,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    # ======================================
+    # REGISTERED USERS
+    # ======================================
 
     st.subheader("👥 Registered Users")
 
     if not signups_df.empty:
 
-        st.dataframe(
-            signups_df.drop(columns=["session_id"]),
-            use_container_width=True
+        display_df = signups_df.drop(
+            columns=["session_id"],
+            errors="ignore"
         )
 
-        csv_data = signups_df.to_csv(index=False).encode("utf-8")
+        st.dataframe(
+            display_df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        csv_data = signups_df.to_csv(
+            index=False
+        ).encode("utf-8")
 
         st.download_button(
-            "Download Signup Records",
+            "📥 Download Signup Records",
             csv_data,
             "flownote_signups.csv",
             "text/csv"
         )
 
     else:
+
         st.info("No registrations yet.")
 
-    # ---------------- DATABASE BACKUP ----------------
+    # ======================================
+    # DATABASE BACKUP
+    # ======================================
 
     st.subheader("💾 Database Backup")
 
     with open(DB_NAME, "rb") as file:
+
         database_data = file.read()
 
     st.download_button(
