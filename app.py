@@ -1,8 +1,9 @@
 import streamlit as st
 import sqlite3
+import re
 from datetime import datetime
 
-# ---------------- PAGE SETTINGS ----------------
+# ---------------- PAGE CONFIGURATION ----------------
 
 st.set_page_config(
     page_title="FlowNote - AI Meeting Assistant",
@@ -10,9 +11,11 @@ st.set_page_config(
     layout="centered"
 )
 
-# ---------------- DATABASE ----------------
+# ---------------- DATABASE CONNECTION ----------------
 
-conn = sqlite3.connect("flownote.db", check_same_thread=False)
+DB_NAME = "flownote.db"
+
+conn = sqlite3.connect(DB_NAME, check_same_thread=False)
 cursor = conn.cursor()
 
 cursor.execute("""
@@ -25,7 +28,7 @@ CREATE TABLE IF NOT EXISTS signups (
 )
 """)
 
-# Add source column if an older signups table exists
+# Support existing databases
 columns = [
     row[1] for row in cursor.execute(
         "PRAGMA table_info(signups)"
@@ -55,34 +58,32 @@ allowed_sources = ["whatsapp", "instagram", "linkedin"]
 if source not in allowed_sources:
     source = "direct"
 
-# ---------------- WEBSITE DESIGN ----------------
+# ---------------- WEBSITE ----------------
 
 st.title("📝 FlowNote")
 
 st.subheader("Your AI-Powered Meeting Assistant")
 
-st.write(
-    "Make meetings more productive. "
-    "Organize meeting information, key points, "
-    "summaries and action items in one place."
-)
+st.write("""
+Make your meetings more productive and organized.
+
+FlowNote helps users organize meeting information,
+key discussion points, summaries and action items.
+""")
 
 st.markdown("---")
 
-st.header("Get Early Access 🚀")
+# ---------------- REGISTRATION ----------------
 
-st.write(
-    "Register now to express your interest in FlowNote "
-    "and get updates about early access."
-)
+st.header("🚀 Get Early Access")
 
-# ---------------- REGISTRATION FORM ----------------
+st.write("Register below to express your interest in FlowNote.")
 
-with st.form("registration_form"):
+with st.form("signup_form"):
 
-    name = st.text_input("Your Name")
+    name = st.text_input("Full Name")
 
-    email = st.text_input("Your Email Address")
+    email = st.text_input("Email Address")
 
     submitted = st.form_submit_button("Register Now")
 
@@ -90,9 +91,12 @@ with st.form("registration_form"):
 
         if not name.strip() or not email.strip():
 
-            st.error("Please enter both your name and email.")
+            st.error("Please enter your name and email.")
 
-        elif "@" not in email or "." not in email:
+        elif not re.fullmatch(
+            r"[^@\s]+@[^@\s]+\.[^@\s]+",
+            email.strip()
+        ):
 
             st.error("Please enter a valid email address.")
 
@@ -113,11 +117,16 @@ with st.form("registration_form"):
 
                 conn.commit()
 
-                st.success("Successfully registered! Thank you for joining FlowNote.")
+                st.success(
+                    "Successfully registered! "
+                    "Thank you for joining FlowNote."
+                )
 
             except sqlite3.IntegrityError:
 
-                st.warning("This email address is already registered.")
+                st.warning(
+                    "This email is already registered."
+                )
 
 # ---------------- REGISTRATION ANALYTICS ----------------
 
@@ -138,18 +147,64 @@ instagram = results.get("instagram", 0)
 linkedin = results.get("linkedin", 0)
 direct = results.get("direct", 0)
 
-total = whatsapp + instagram + linkedin + direct
+total = sum(results.values())
 
 col1, col2 = st.columns(2)
 
 with col1:
-    st.metric("WhatsApp Registrations", whatsapp)
-    st.metric("LinkedIn Registrations", linkedin)
+    st.metric("WhatsApp", whatsapp)
+    st.metric("LinkedIn", linkedin)
 
 with col2:
-    st.metric("Instagram Registrations", instagram)
-    st.metric("Direct Registrations", direct)
+    st.metric("Instagram", instagram)
+    st.metric("Direct", direct)
 
 st.metric("Total Registrations", total)
+
+# ---------------- REGISTRATION DETAILS ----------------
+
+st.subheader("Registration Details")
+
+cursor.execute("""
+    SELECT name, email, source, created_at
+    FROM signups
+    ORDER BY id DESC
+""")
+
+registrations = cursor.fetchall()
+
+if registrations:
+
+    st.dataframe(
+        registrations,
+        column_config={
+            "name": "Name",
+            "email": "Email",
+            "source": "Registration Source",
+            "created_at": "Registration Date"
+        },
+        use_container_width=True
+    )
+
+else:
+
+    st.info("No registrations yet.")
+
+# ---------------- DATABASE BACKUP ----------------
+
+st.markdown("---")
+
+st.subheader("Download Registration Database")
+
+conn.commit()
+
+with open(DB_NAME, "rb") as database_file:
+
+    st.download_button(
+        label="Download SQLite Database",
+        data=database_file,
+        file_name="flownote_backup.db",
+        mime="application/octet-stream"
+    )
 
 conn.close()
