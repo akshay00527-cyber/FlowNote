@@ -1,6 +1,7 @@
 import streamlit as st
 import sqlite3
 import re
+import os
 from datetime import datetime
 
 # ---------------- PAGE CONFIGURATION ----------------
@@ -11,9 +12,9 @@ st.set_page_config(
     layout="centered"
 )
 
-# ---------------- DATABASE CONNECTION ----------------
-
 DB_NAME = "flownote.db"
+
+# ---------------- DATABASE ----------------
 
 conn = sqlite3.connect(DB_NAME, check_same_thread=False)
 cursor = conn.cursor()
@@ -28,37 +29,16 @@ CREATE TABLE IF NOT EXISTS signups (
 )
 """)
 
-# Support existing databases
-columns = [
-    row[1] for row in cursor.execute(
-        "PRAGMA table_info(signups)"
-    ).fetchall()
-]
-
-if "source" not in columns:
-    cursor.execute(
-        "ALTER TABLE signups ADD COLUMN source TEXT DEFAULT 'direct'"
-    )
-
-if "created_at" not in columns:
-    cursor.execute(
-        "ALTER TABLE signups ADD COLUMN created_at TEXT"
-    )
-
 conn.commit()
 
-# ---------------- TRACK TRAFFIC SOURCE ----------------
+# ---------------- TRACK SOURCE ----------------
 
-params = st.query_params
+source = st.query_params.get("utm_source", "direct").lower()
 
-source = params.get("utm_source", "direct").lower()
-
-allowed_sources = ["whatsapp", "instagram", "linkedin"]
-
-if source not in allowed_sources:
+if source not in ["whatsapp", "instagram", "linkedin"]:
     source = "direct"
 
-# ---------------- WEBSITE ----------------
+# ---------------- LANDING PAGE ----------------
 
 st.title("📝 FlowNote")
 
@@ -67,13 +47,13 @@ st.subheader("Your AI-Powered Meeting Assistant")
 st.write("""
 Make your meetings more productive and organized.
 
-FlowNote helps users organize meeting information,
-key discussion points, summaries and action items.
+FlowNote helps you organize meeting information,
+summaries, key discussion points, and action items.
 """)
 
 st.markdown("---")
 
-# ---------------- REGISTRATION ----------------
+# ---------------- SIGNUP FORM ----------------
 
 st.header("🚀 Get Early Access")
 
@@ -90,20 +70,16 @@ with st.form("signup_form"):
     if submitted:
 
         if not name.strip() or not email.strip():
-
             st.error("Please enter your name and email.")
 
         elif not re.fullmatch(
             r"[^@\s]+@[^@\s]+\.[^@\s]+",
             email.strip()
         ):
-
             st.error("Please enter a valid email address.")
 
         else:
-
             try:
-
                 cursor.execute("""
                     INSERT INTO signups
                     (name, email, source, created_at)
@@ -117,94 +93,74 @@ with st.form("signup_form"):
 
                 conn.commit()
 
-                st.success(
-                    "Successfully registered! "
-                    "Thank you for joining FlowNote."
-                )
+                st.success("Registration successful! Thank you for joining FlowNote.")
 
             except sqlite3.IntegrityError:
+                st.warning("This email is already registered.")
 
-                st.warning(
-                    "This email is already registered."
-                )
-
-# ---------------- REGISTRATION ANALYTICS ----------------
+# ---------------- PRIVATE ADMIN SECTION ----------------
 
 st.markdown("---")
 
-st.header("📊 Registration Analytics")
+with st.expander("Admin Login"):
 
-cursor.execute("""
-    SELECT source, COUNT(*)
-    FROM signups
-    GROUP BY source
-""")
-
-results = dict(cursor.fetchall())
-
-whatsapp = results.get("whatsapp", 0)
-instagram = results.get("instagram", 0)
-linkedin = results.get("linkedin", 0)
-direct = results.get("direct", 0)
-
-total = sum(results.values())
-
-col1, col2 = st.columns(2)
-
-with col1:
-    st.metric("WhatsApp", whatsapp)
-    st.metric("LinkedIn", linkedin)
-
-with col2:
-    st.metric("Instagram", instagram)
-    st.metric("Direct", direct)
-
-st.metric("Total Registrations", total)
-
-# ---------------- REGISTRATION DETAILS ----------------
-
-st.subheader("Registration Details")
-
-cursor.execute("""
-    SELECT name, email, source, created_at
-    FROM signups
-    ORDER BY id DESC
-""")
-
-registrations = cursor.fetchall()
-
-if registrations:
-
-    st.dataframe(
-        registrations,
-        column_config={
-            "name": "Name",
-            "email": "Email",
-            "source": "Registration Source",
-            "created_at": "Registration Date"
-        },
-        use_container_width=True
+    password = st.text_input(
+        "Admin Password",
+        type="password"
     )
 
-else:
+    if st.button("Login"):
 
-    st.info("No registrations yet.")
+        admin_password = st.secrets.get("ADMIN_PASSWORD", "")
 
-# ---------------- DATABASE BACKUP ----------------
+        if admin_password and password == admin_password:
+            st.session_state["admin_logged_in"] = True
+            st.success("Admin login successful!")
 
-st.markdown("---")
+        else:
+            st.error("Incorrect admin password.")
 
-st.subheader("Download Registration Database")
+    if st.session_state.get("admin_logged_in", False):
 
-conn.commit()
+        st.subheader("Registration Management")
 
-with open(DB_NAME, "rb") as database_file:
+        cursor.execute("""
+            SELECT name, email, source, created_at
+            FROM signups
+            ORDER BY id DESC
+        """)
 
-    st.download_button(
-        label="Download SQLite Database",
-        data=database_file,
-        file_name="flownote_backup.db",
-        mime="application/octet-stream"
-    )
+        records = cursor.fetchall()
+
+        st.write("Total registrations:", len(records))
+
+        if records:
+            st.dataframe(
+                records,
+                column_config={
+                    "name": "Name",
+                    "email": "Email",
+                    "source": "Source",
+                    "created_at": "Registration Date"
+                },
+                use_container_width=True
+            )
+
+        # Create a consistent SQLite backup
+        backup_conn = sqlite3.connect(":memory:")
+        conn.backup(backup_conn)
+        database_bytes = backup_conn.serialize()
+        backup_conn.close()
+
+        st.download_button(
+            label="Download SQLite Database",
+            data=database_bytes,
+            file_name="flownote.db",
+            mime="application/octet-stream"
+        )
+
+        if st.button("Logout"):
+            st.session_state["admin_logged_in"] = False
+            st.rerun()
 
 conn.close()
