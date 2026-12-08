@@ -5,9 +5,9 @@ import re
 import uuid
 from datetime import datetime
 
-# =====================================================
+# ==================================================
 # CONFIGURATION
-# =====================================================
+# ==================================================
 
 st.set_page_config(
     page_title="FlowNote - AI Meeting Assistant",
@@ -18,10 +18,9 @@ st.set_page_config(
 DB_NAME = "flownote.db"
 CHANNELS = ["whatsapp", "instagram", "linkedin"]
 
-
-# =====================================================
+# ==================================================
 # DATABASE
-# =====================================================
+# ==================================================
 
 conn = sqlite3.connect(DB_NAME, check_same_thread=False)
 cursor = conn.cursor()
@@ -56,7 +55,7 @@ CREATE TABLE IF NOT EXISTS campaign_metrics (
 )
 """)
 
-# Migrate older signups table
+# Migrate old database columns
 
 signup_columns = [
     row[1] for row in cursor.execute(
@@ -64,22 +63,15 @@ signup_columns = [
     ).fetchall()
 ]
 
-if "session_id" not in signup_columns:
-    cursor.execute(
-        "ALTER TABLE signups ADD COLUMN session_id TEXT"
-    )
-
-if "source" not in signup_columns:
-    cursor.execute(
-        "ALTER TABLE signups ADD COLUMN source TEXT DEFAULT 'direct'"
-    )
-
-if "created_at" not in signup_columns:
-    cursor.execute(
-        "ALTER TABLE signups ADD COLUMN created_at TEXT"
-    )
-
-# Migrate older campaign table
+for column, definition in [
+    ("source", "TEXT DEFAULT 'direct'"),
+    ("created_at", "TEXT"),
+    ("session_id", "TEXT")
+]:
+    if column not in signup_columns:
+        cursor.execute(
+            f"ALTER TABLE signups ADD COLUMN {column} {definition}"
+        )
 
 metric_columns = [
     row[1] for row in cursor.execute(
@@ -87,10 +79,11 @@ metric_columns = [
     ).fetchall()
 ]
 
-if "clicks" not in metric_columns:
-    cursor.execute(
-        "ALTER TABLE campaign_metrics ADD COLUMN clicks INTEGER DEFAULT 0"
-    )
+for column in ["clicks"]:
+    if column not in metric_columns:
+        cursor.execute(
+            f"ALTER TABLE campaign_metrics ADD COLUMN {column} INTEGER DEFAULT 0"
+        )
 
 for channel in CHANNELS:
     cursor.execute("""
@@ -99,46 +92,38 @@ for channel in CHANNELS:
         VALUES (?, 0, 0, 0, 0)
     """, (channel,))
 
-# Migrate old registrations without session IDs.
-# Each old campaign registration is treated as one minimum
-# estimated visitor, not as a recovered historical page visit.
-
+# Migrate older campaign registrations without session IDs.
 cursor.execute("""
-    SELECT id, source, created_at
+    SELECT id, LOWER(source), created_at
     FROM signups
     WHERE (session_id IS NULL OR session_id = '')
       AND LOWER(source) IN ('whatsapp', 'instagram', 'linkedin')
 """)
 
-old_records = cursor.fetchall()
-
-for record_id, old_source, created_at in old_records:
-
-    legacy_session = f"legacy-{record_id}"
-    old_source = old_source.lower()
+for record_id, old_source, created_at in cursor.fetchall():
+    legacy_id = f"legacy-{record_id}"
 
     cursor.execute("""
         UPDATE signups
         SET session_id = ?
         WHERE id = ?
-    """, (legacy_session, record_id))
+    """, (legacy_id, record_id))
 
     cursor.execute("""
         INSERT OR IGNORE INTO visitor_sessions
         (session_id, source, visited_at)
         VALUES (?, ?, ?)
     """, (
-        legacy_session,
+        legacy_id,
         old_source,
         created_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     ))
 
 conn.commit()
 
-
-# =====================================================
-# SOURCE TRACKING
-# =====================================================
+# ==================================================
+# TRACK SOURCE
+# ==================================================
 
 source = str(
     st.query_params.get("utm_source", "direct")
@@ -147,10 +132,9 @@ source = str(
 if source not in CHANNELS:
     source = "direct"
 
-
-# =====================================================
-# VISITOR TRACKING
-# =====================================================
+# ==================================================
+# TRACK VISITOR
+# ==================================================
 
 if "visitor_id" not in st.session_state:
     st.session_state.visitor_id = str(uuid.uuid4())
@@ -158,7 +142,6 @@ if "visitor_id" not in st.session_state:
 visitor_id = st.session_state.visitor_id
 
 if source in CHANNELS:
-
     cursor.execute("""
         INSERT OR IGNORE INTO visitor_sessions
         (session_id, source, visited_at)
@@ -168,16 +151,13 @@ if source in CHANNELS:
         source,
         datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     ))
-
     conn.commit()
 
-
-# =====================================================
+# ==================================================
 # PUBLIC LANDING PAGE
-# =====================================================
+# ==================================================
 
 st.title("📝 FlowNote")
-
 st.subheader("Your AI-Powered Meeting Assistant")
 
 st.write("""
@@ -188,61 +168,58 @@ summaries, important discussion points and action items.
 """)
 
 st.markdown("---")
-
 st.header("🚀 Get Early Access")
 
 st.write("Register below to express your interest in FlowNote.")
 
 with st.form("signup_form"):
-
     name = st.text_input("Full Name")
     email = st.text_input("Email Address")
 
     submitted = st.form_submit_button("Register Now")
 
     if submitted:
-
         if not name.strip() or not email.strip():
-
             st.error("Please enter your name and email.")
 
         elif not re.fullmatch(
             r"[^@\s]+@[^@\s]+\.[^@\s]+",
             email.strip()
         ):
-
             st.error("Please enter a valid email address.")
 
         else:
+            cursor.execute("""
+                SELECT id FROM signups
+                WHERE session_id = ? AND LOWER(source) = ?
+            """, (visitor_id, source))
 
-            try:
+            if cursor.fetchone():
+                st.warning("You have already registered in this browser session.")
 
-                cursor.execute("""
-                    INSERT INTO signups
-                    (name, email, source, created_at, session_id)
-                    VALUES (?, ?, ?, ?, ?)
-                """, (
-                    name.strip(),
-                    email.strip().lower(),
-                    source,
-                    datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    visitor_id
-                ))
+            else:
+                try:
+                    cursor.execute("""
+                        INSERT INTO signups
+                        (name, email, source, created_at, session_id)
+                        VALUES (?, ?, ?, ?, ?)
+                    """, (
+                        name.strip(),
+                        email.strip().lower(),
+                        source,
+                        datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        visitor_id
+                    ))
 
-                conn.commit()
+                    conn.commit()
+                    st.success("Registration successful! Thank you for joining FlowNote.")
 
-                st.success(
-                    "Registration successful! Thank you for joining FlowNote."
-                )
+                except sqlite3.IntegrityError:
+                    st.warning("This email is already registered.")
 
-            except sqlite3.IntegrityError:
-
-                st.warning("This email is already registered.")
-
-
-# =====================================================
-# ADMIN DASHBOARD
-# =====================================================
+# ==================================================
+# ADMIN LOGIN
+# ==================================================
 
 st.markdown("---")
 
@@ -257,31 +234,31 @@ with st.expander("Admin Login"):
 
         if st.button("Login"):
 
-            admin_password = st.secrets.get("ADMIN_PASSWORD", "")
+            try:
+                correct_password = st.secrets["ADMIN_PASSWORD"]
+            except Exception:
+                correct_password = ""
 
-            if admin_password and password == admin_password:
-
+            if correct_password and password == correct_password:
                 st.session_state.admin_logged_in = True
                 st.rerun()
-
             else:
-
                 st.error("Incorrect admin password.")
 
     else:
 
         st.header("📊 Growth Sprint Metrics")
 
-        # ---------------------------------------------
+        # ==========================================
         # CAMPAIGN INPUTS
-        # ---------------------------------------------
+        # ==========================================
 
         cursor.execute("""
             SELECT source, reach, responses, clicks, outreach_minutes
             FROM campaign_metrics
         """)
 
-        saved_metrics = {
+        saved = {
             row[0]: row[1:]
             for row in cursor.fetchall()
         }
@@ -292,14 +269,13 @@ with st.expander("Admin Login"):
 
             for channel in CHANNELS:
 
-                reach, responses, clicks, minutes = saved_metrics[channel]
+                reach, responses, clicks, minutes = saved[channel]
 
                 st.subheader(channel.capitalize())
 
-                col1, col2 = st.columns(2)
+                c1, c2 = st.columns(2)
 
-                with col1:
-
+                with c1:
                     r = st.number_input(
                         "Reach",
                         min_value=0,
@@ -314,8 +290,7 @@ with st.expander("Admin Login"):
                         key=f"responses_{channel}"
                     )
 
-                with col2:
-
+                with c2:
                     click_count = st.number_input(
                         "Clicks",
                         min_value=0,
@@ -335,22 +310,16 @@ with st.expander("Admin Login"):
             save = st.form_submit_button("Save Campaign Metrics")
 
             if save:
-
                 invalid = any(
                     resp > reach or click_count > reach
                     for reach, resp, click_count, mins in inputs.values()
                 )
 
                 if invalid:
-
-                    st.error(
-                        "Responses and clicks cannot exceed reach."
-                    )
+                    st.error("Responses and clicks cannot exceed reach.")
 
                 else:
-
                     for channel, values in inputs.items():
-
                         cursor.execute("""
                             UPDATE campaign_metrics
                             SET reach = ?,
@@ -361,15 +330,26 @@ with st.expander("Admin Login"):
                         """, (*values, channel))
 
                     conn.commit()
-
-                    st.success("Campaign metrics saved successfully!")
-
+                    st.success("Campaign metrics saved!")
                     st.rerun()
 
+        # ==========================================
+        # FETCH LATEST SAVED CAMPAIGN INPUTS
+        # ==========================================
 
-        # ---------------------------------------------
-        # CALCULATE PER-CHANNEL RESULTS
-        # ---------------------------------------------
+        cursor.execute("""
+            SELECT source, reach, responses, clicks, outreach_minutes
+            FROM campaign_metrics
+        """)
+
+        saved = {
+            row[0]: row[1:]
+            for row in cursor.fetchall()
+        }
+
+        # ==========================================
+        # CALCULATE PER CHANNEL
+        # ==========================================
 
         report = []
 
@@ -378,14 +358,12 @@ with st.expander("Admin Login"):
         total_clicks = 0
         total_visitors = 0
         total_signups = 0
-        total_converted = 0
         total_minutes = 0
 
         for channel in CHANNELS:
 
-            reach, responses, clicks, minutes = saved_metrics[channel]
+            reach, responses, clicks, minutes = saved[channel]
 
-            # Visitors
             cursor.execute("""
                 SELECT COUNT(*)
                 FROM visitor_sessions
@@ -394,7 +372,6 @@ with st.expander("Admin Login"):
 
             visitors = cursor.fetchone()[0]
 
-            # Individual registrations
             cursor.execute("""
                 SELECT COUNT(*)
                 FROM signups
@@ -412,28 +389,18 @@ with st.expander("Admin Login"):
                   AND session_id != ''
             """, (channel,))
 
-            converted = cursor.fetchone()[0]
+            converted_visitors = cursor.fetchone()[0]
 
-            response_rate = (
-                responses / reach * 100 if reach else 0
-            )
-
-            ctr = (
-                clicks / reach * 100 if reach else 0
-            )
-
+            response_rate = responses / reach * 100 if reach else 0
+            ctr = clicks / reach * 100 if reach else 0
             conversion = (
-                converted / visitors * 100 if visitors else 0
+                converted_visitors / visitors * 100 if visitors else 0
             )
-
             dropoff = (
-                (visitors - converted) / visitors * 100
+                (visitors - converted_visitors) / visitors * 100
                 if visitors else 0
             )
-
-            effort = (
-                minutes / signups if signups else 0
-            )
+            effort = minutes / signups if signups else 0
 
             report.append({
                 "Channel": channel.capitalize(),
@@ -454,13 +421,11 @@ with st.expander("Admin Login"):
             total_clicks += clicks
             total_visitors += visitors
             total_signups += signups
-            total_converted += converted
             total_minutes += minutes
 
-
-        # ---------------------------------------------
-        # PER-CHANNEL RESULTS
-        # ---------------------------------------------
+        # ==========================================
+        # PER CHANNEL RESULTS
+        # ==========================================
 
         st.subheader("Per-Channel Results")
 
@@ -470,19 +435,26 @@ with st.expander("Admin Login"):
             hide_index=True
         )
 
-
-        # ---------------------------------------------
+        # ==========================================
         # OVERALL RESULTS
-        # ---------------------------------------------
+        # ==========================================
+
+        cursor.execute("""
+            SELECT COUNT(DISTINCT session_id)
+            FROM signups
+            WHERE session_id IS NOT NULL
+              AND session_id != ''
+              AND LOWER(source) IN ('whatsapp', 'instagram', 'linkedin')
+        """)
+
+        total_converted = cursor.fetchone()[0]
 
         response_rate = (
-            total_responses / total_reach * 100
-            if total_reach else 0
+            total_responses / total_reach * 100 if total_reach else 0
         )
 
         ctr = (
-            total_clicks / total_reach * 100
-            if total_reach else 0
+            total_clicks / total_reach * 100 if total_reach else 0
         )
 
         conversion = (
@@ -491,32 +463,27 @@ with st.expander("Admin Login"):
         )
 
         dropoff = (
-            (total_visitors - total_converted)
-            / total_visitors * 100
+            (total_visitors - total_converted) / total_visitors * 100
             if total_visitors else 0
         )
 
         effort = (
-            total_minutes / total_signups
-            if total_signups else 0
+            total_minutes / total_signups if total_signups else 0
         )
 
         st.subheader("Overall Growth Sprint Results")
 
         c1, c2, c3 = st.columns(3)
-
         c1.metric("Reach", total_reach)
         c2.metric("Responses", total_responses)
         c3.metric("Clicks", total_clicks)
 
         c1, c2, c3 = st.columns(3)
-
         c1.metric("Visitors", total_visitors)
         c2.metric("Signups", total_signups)
         c3.metric("Response Rate", f"{response_rate:.2f}%")
 
         c1, c2, c3 = st.columns(3)
-
         c1.metric("CTR", f"{ctr:.2f}%")
         c2.metric("Signup Conversion", f"{conversion:.2f}%")
         c3.metric("Funnel Drop-off", f"{dropoff:.2f}%")
@@ -524,15 +491,15 @@ with st.expander("Admin Login"):
         st.metric("Effort per Signup", f"{effort:.2f} minutes")
 
         st.caption(
-            "Older registrations without visitor records are counted as "
-            "minimum estimated visitors. Exact historical visitor totals "
-            "cannot be recovered. New visitors are tracked by browser session."
+            "Reach, responses, clicks and outreach minutes are entered "
+            "manually from campaign activity. Visitors and registrations "
+            "are tracked automatically. Historical visitors are estimates "
+            "where the original visit data was unavailable."
         )
 
-
-        # ---------------------------------------------
+        # ==========================================
         # PRIVATE REGISTRATION RECORDS
-        # ---------------------------------------------
+        # ==========================================
 
         st.subheader("Private Registration Records")
 
@@ -547,7 +514,6 @@ with st.expander("Admin Login"):
         st.metric("Total Individual Registrations", len(records))
 
         if records:
-
             st.dataframe(
                 pd.DataFrame(
                     records,
@@ -556,15 +522,12 @@ with st.expander("Admin Login"):
                 use_container_width=True,
                 hide_index=True
             )
-
         else:
-
             st.info("No registrations yet.")
 
-
-        # ---------------------------------------------
-        # DOWNLOAD SQLITE DATABASE
-        # ---------------------------------------------
+        # ==========================================
+        # DATABASE BACKUP
+        # ==========================================
 
         st.subheader("Download SQLite Database")
 
@@ -572,7 +535,6 @@ with st.expander("Admin Login"):
         conn.backup(backup_conn)
 
         database_bytes = backup_conn.serialize()
-
         backup_conn.close()
 
         st.download_button(
@@ -582,15 +544,12 @@ with st.expander("Admin Login"):
             mime="application/octet-stream"
         )
 
-
-        # ---------------------------------------------
+        # ==========================================
         # LOGOUT
-        # ---------------------------------------------
+        # ==========================================
 
         if st.button("Logout"):
-
             st.session_state.admin_logged_in = False
             st.rerun()
-
 
 conn.close()
